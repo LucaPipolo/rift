@@ -49,6 +49,11 @@ rift trust
 The same certificate authority is shared across projects, so this happens once
 per machine.
 
+If the router's certificate authority changes, for example because its data
+volume was removed, trusting the new one also removes the one Rift trusted
+before for that router. Rift never removes a certificate authority that another
+tool trusted.
+
 ---
 
 ## Machine-wide settings

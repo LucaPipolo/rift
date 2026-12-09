@@ -390,6 +390,11 @@ rift trust             # Trust the router's certificate authority explicitly
 After a router restart, run `rift up` in each app copy you want served to
 register its route again.
 
+If the router's certificate authority changes, for example because its data
+volume was removed, trusting the new one also removes the one Rift trusted
+before for that router. Rift never removes a certificate authority that another
+tool trusted.
+
 Optional machine-wide settings live in `~/.config/rift/config.yaml`, or
 `$XDG_CONFIG_HOME/rift/config.yaml`:
 

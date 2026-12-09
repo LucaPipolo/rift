@@ -99,6 +99,10 @@ one. Each failed check shows how to fix it.
 | Network | The project's domain resolves to the router, and the `bind` address, when set, is assigned to this machine.                                                                                                               |
 | Router  | The router is running on its configured ports, its admin API is published on `127.0.0.1` only, rejects requests from websites and answers, its certificate authority is trusted, and no other router runs the same image. |
 
+On macOS, doctor also warns, without failing, about other Caddy certificate
+authorities in the System keychain, such as ones an older Rift or another tool
+trusted.
+
 ### rift trust
 
 Trust the shared router's certificate authority, adding it to your system trust
