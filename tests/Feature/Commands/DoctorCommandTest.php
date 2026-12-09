@@ -40,6 +40,10 @@ describe('when every check passes', function (): void {
         artisan('doctor')->expectsOutputToContain('✓ Router admin API is only reachable from this machine');
     });
 
+    it('confirms the admin API rejects requests from websites', function (): void {
+        artisan('doctor')->expectsOutputToContain('✓ Router admin API rejects requests from websites');
+    });
+
     it('confirms the admin API is answering', function (): void {
         artisan('doctor')->expectsOutputToContain('✓ Router admin API is answering');
     });
@@ -233,7 +237,7 @@ describe('when the router is not running', function (): void {
 
 describe('when the running router was started with other ports', function (): void {
     beforeEach(function (): void {
-        doctorPassingMachine(['*Config.Labels*' => "127.0.0.2:80:443\n"]);
+        doctorPassingMachine(['*Labels*dev.rift.binding*' => "127.0.0.2:80:443\n"]);
         routerServing([statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')]);
     });
 
@@ -265,6 +269,34 @@ describe('when the router publishes its admin API beyond this machine', function
             'It is published on 0.0.0.0, so anyone on your network can rewrite the router\'s config and reach its'
             . ' certificate authority. Run `rift router:restart` to recreate it on 127.0.0.1.',
         );
+    });
+
+    it('exits with failure', function (): void {
+        artisan('doctor')->assertExitCode(1);
+    });
+});
+
+describe('when the router was started without the current admin settings', function (): void {
+    beforeEach(function (): void {
+        doctorPassingMachine(['*Labels*dev.rift.admin*' => '']);
+        caddyBeforeOriginCheck([
+            '/config/apps/http/servers/main/routes' => [statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')],
+        ]);
+    });
+
+    it('reports that websites could reach the admin API', function (): void {
+        artisan('doctor')->expectsOutputToContain('✗ Router admin API rejects requests from websites');
+    });
+
+    it('suggests restarting the router', function (): void {
+        artisan('doctor')->expectsOutputToContain(
+            'It was started without rift\'s current admin settings, so a website could read the router\'s config.'
+            . ' Run `rift router:restart`.',
+        );
+    });
+
+    it('still reads the routes from the admin API', function (): void {
+        artisan('doctor')->expectsOutputToContain('· 1 route registered');
     });
 
     it('exits with failure', function (): void {
@@ -462,7 +494,7 @@ describe('when the project domain resolves to a loopback address this machine do
 describe('when the router binds an address of its own', function (): void {
     beforeEach(function (): void {
         // The running router was started with the bind address.
-        doctorPassingMachine(['*Config.Labels*' => "127.0.0.2:80:443\n"], routerConfig: "router:\n  bind: 127.0.0.2\n");
+        doctorPassingMachine(['*Labels*dev.rift.binding*' => "127.0.0.2:80:443\n"], routerConfig: "router:\n  bind: 127.0.0.2\n");
         routerServing([statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')]);
     });
 

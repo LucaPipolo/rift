@@ -255,6 +255,13 @@ final class DoctorCommand extends RiftCommand
             . ' config and reach its certificate authority. Run `rift router:restart` to recreate it on 127.0.0.1.',
         );
 
+        $this->check(
+            'Router admin API rejects requests from websites',
+            $router->adminIsHardened(),
+            'It was started without rift\'s current admin settings, so a website could read the router\'s config.'
+            . ' Run `rift router:restart`.',
+        );
+
         $routes = $router->admin->routeIds();
 
         $this->check(

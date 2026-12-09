@@ -79,6 +79,28 @@ describe('when the running router publishes its admin API beyond this machine', 
     });
 });
 
+describe('when the running router was started without the current admin settings', function (): void {
+    beforeEach(function (): void {
+        host(project(), ['*Labels*dev.rift.admin*' => '']);
+        routerServing([]);
+    });
+
+    it('replaces the running router with a hardened one', function (): void {
+        artisan('router:start')->run();
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'rm', '-f', 'rift-router']);
+        Process::assertRan(fn (PendingProcess $process): bool => in_array(
+            'dev.rift.admin=localhost:2019,127.0.0.1:2019',
+            (array) $process->command,
+            true,
+        ));
+    });
+
+    it('says the routes other checkouts registered were dropped', function (): void {
+        artisan('router:start')->expectsOutputToContain('were dropped: run rift up in each one you want served again.');
+    });
+});
+
 describe('when a running router with an exposed admin API cannot be removed', function (): void {
     beforeEach(function (): void {
         host(project(), ['*PortBindings*' => adminOnEveryAddress(), "'docker' 'rm'*" => Process::result(exitCode: 1)]);
@@ -281,7 +303,7 @@ describe('when the bind address is not assigned to this machine', function (): v
 
 describe('when the router container fails to start', function (): void {
     beforeEach(function (): void {
-        host(project(), ['*docker*ps*' => '', "*docker*'run'*" => Process::result(exitCode: 1)]);
+        host(project(), ["*docker*'run'*" => Process::result(exitCode: 1), '*docker*ps*' => '']);
         caddy([]);
     });
 

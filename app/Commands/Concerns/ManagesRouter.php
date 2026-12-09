@@ -70,9 +70,9 @@ trait ManagesRouter
 
         if ($replaced) {
             $this->notice([
-                "<span class=\"font-bold\">{$router->config->name}</span> was running with its admin API open beyond",
-                'this machine, so rift replaced it. Routes other checkouts registered with it',
-                'were dropped: run rift up in each one you want served again.',
+                "<span class=\"font-bold\">{$router->config->name}</span> was running with its admin API open to other",
+                'machines or websites, so rift replaced it. Routes other checkouts registered',
+                'with it were dropped: run rift up in each one you want served again.',
             ], 'router');
         }
 

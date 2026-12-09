@@ -21,6 +21,12 @@ final readonly class Router
 {
     private const string BINDING_LABEL = 'dev.rift.binding';
 
+    private const string ADMIN_LABEL = 'dev.rift.admin';
+
+    private const string CONFIG_VARIABLE = 'RIFT_CADDY_CONFIG';
+
+    private const string CONFIG_FILE = '/etc/caddy/rift.json';
+
     private const string ADMIN_ADDRESS = '127.0.0.1';
 
     private const int ADMIN_PORT = 2019;
@@ -106,8 +112,9 @@ final readonly class Router
     /**
      * Start the router unless it is already running with its admin API locked down.
      *
-     * A running router whose admin API is open beyond this machine is replaced,
-     * which drops the routes other checkouts registered with it.
+     * A running router whose admin API is open beyond this machine, or was not
+     * started with rift's Origin check, is replaced, which drops the routes
+     * other checkouts registered with it.
      *
      * @return bool Whether a router was started.
      *
@@ -249,7 +256,20 @@ final readonly class Router
     }
 
     /**
-     * Determine whether the router container keeps its admin API to this machine.
+     * Determine whether the router container starts with rift's hardened admin API for the configured origins.
+     *
+     * Containers from before rift enforced the Origin header carry no label, and
+     * one started for another admin URL would refuse the Origin rift now sends.
+     *
+     * @return bool Whether the container carries the current admin settings.
+     */
+    public function adminIsHardened(): bool
+    {
+        return $this->docker->containerLabel($this->config->container(), self::ADMIN_LABEL) === $this->adminLabel();
+    }
+
+    /**
+     * Determine whether the router container keeps its admin API to this machine and to rift.
      *
      * We decided to check the container rather than trust its name, because
      * another tool can create a container with the same name.
@@ -258,7 +278,17 @@ final readonly class Router
      */
     private function isLockedDown(): bool
     {
-        return $this->exposedAdminAddresses() === [];
+        return $this->exposedAdminAddresses() === [] && $this->adminIsHardened();
+    }
+
+    /**
+     * Get the value a router container is labelled with to record its admin settings.
+     *
+     * @return string The origins the admin API accepts, comma separated.
+     */
+    private function adminLabel(): string
+    {
+        return implode(',', $this->config->adminOrigins());
     }
 
     /**
@@ -303,6 +333,11 @@ final readonly class Router
     /**
      * Get the `docker run` arguments that create the router container.
      *
+     * We decided to write the base config from the container's own command on
+     * every start, rather than load it through the admin API or resume Caddy's
+     * autosave, because a restart or reboot would otherwise bring back the
+     * image's default config, or an autosave from before the Origin check.
+     *
      * @return list<string> The arguments.
      */
     private function runArguments(): array
@@ -315,6 +350,7 @@ final readonly class Router
             '--network', $this->config->network(),
             '--restart', 'unless-stopped',
             '--label', self::BINDING_LABEL . '=' . $binding->label(),
+            '--label', self::ADMIN_LABEL . '=' . $this->adminLabel(),
             '-p', $binding->publish($binding->http) . ':80',
             '-p', $binding->publish($binding->https) . ':443',
             '-p', $binding->publish($binding->https) . ':443/udp',
@@ -323,7 +359,15 @@ final readonly class Router
             '-v', $this->config->dataVolume() . ':/data',
             '-v', $this->config->configVolume() . ':/config',
             '-e', 'CADDY_ADMIN=0.0.0.0:2019',
+            '-e', self::CONFIG_VARIABLE . '=' . json_encode($this->admin->baseConfig(), JSON_THROW_ON_ERROR),
+            '--entrypoint', 'sh',
             $this->config->image,
+            '-c', sprintf(
+                'printf %%s "$%s" > %s && exec caddy run --config %s',
+                self::CONFIG_VARIABLE,
+                self::CONFIG_FILE,
+                self::CONFIG_FILE,
+            ),
         ];
     }
 }

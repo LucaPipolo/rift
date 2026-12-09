@@ -162,6 +162,33 @@ final readonly class RouterConfig
     }
 
     /**
+     * Get the Origin header rift sends to the admin API.
+     *
+     * @return string The origin of the admin URL, such as "http://localhost:2019".
+     */
+    public function adminOrigin(): string
+    {
+        $scheme = parse_url($this->admin, PHP_URL_SCHEME);
+
+        return (is_string($scheme) ? $scheme : 'http') . '://' . $this->adminHost() . $this->adminPortSuffix();
+    }
+
+    /**
+     * Get the origins the router's admin API accepts requests from.
+     *
+     * The localhost and 127.0.0.1 forms are always accepted, so either works by
+     * hand whichever one the admin URL names.
+     *
+     * @return list<string> The hosts with their ports, such as "localhost:2019".
+     */
+    public function adminOrigins(): array
+    {
+        $port = $this->adminPortSuffix();
+
+        return array_values(array_unique(['localhost' . $port, '127.0.0.1' . $port, $this->adminHost() . $port]));
+    }
+
+    /**
      * Get the config for the router a project pinned, or this one.
      *
      * @param  string|null  $name  The pinned router name, or null.
@@ -194,5 +221,29 @@ final readonly class RouterConfig
     private static function isPort(mixed $value): bool
     {
         return is_int($value) && $value >= 1 && $value <= 65535;
+    }
+
+    /**
+     * Get the host the admin URL names.
+     *
+     * @return string The host, or "localhost" when the URL names none.
+     */
+    private function adminHost(): string
+    {
+        $host = parse_url($this->admin, PHP_URL_HOST);
+
+        return is_string($host) ? $host : 'localhost';
+    }
+
+    /**
+     * Get the port the admin URL names, as it follows a host.
+     *
+     * @return string The port with its colon, or nothing when the URL names none.
+     */
+    private function adminPortSuffix(): string
+    {
+        $port = parse_url($this->admin, PHP_URL_PORT);
+
+        return is_int($port) ? ':' . $port : '';
     }
 }

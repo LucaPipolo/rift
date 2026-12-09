@@ -13,6 +13,9 @@ use App\Env\SystemPortProbe;
 use App\Router\CaddyAdmin;
 use App\Router\CertificateAuthority;
 use App\Router\Router;
+use GuzzleHttp\Promise\PromiseInterface;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
 
 /**
  * Write a Compose file to a scratch directory.
@@ -86,6 +89,39 @@ function routerUsingAdmin(CaddyAdmin $admin, RouterConfig $config = new RouterCo
 function adminOnEveryAddress(): string
 {
     return '{"2019/tcp":[{"HostIp":"","HostPort":"2019"}],"80/tcp":[{"HostIp":"","HostPort":"80"}]}' . "\n";
+}
+
+/**
+ * Fake the admin API of a router from before rift enforced the Origin header.
+ *
+ * Like Caddy's default config, it refuses any request carrying an Origin and
+ * otherwise answers as caddy() does.
+ *
+ * @param  array<string, mixed>  $state  Responses keyed by config path.
+ *
+ * @return CaddyAdmin The admin API client.
+ */
+function caddyBeforeOriginCheck(array $state): CaddyAdmin
+{
+    // Registered first, so it answers before caddy()'s fake; null falls through to it.
+    Http::fake(fn (Request $request): ?PromiseInterface => $request->hasHeader('Origin') ? Http::response('', 403) : null);
+
+    return caddy($state);
+}
+
+/**
+ * Get the process answer showing the router was started with rift's hardened admin API, for fakes.
+ *
+ * The pattern matches only `docker inspect` of the label, not the `docker run`
+ * that sets it, so a fake for a failing run still applies.
+ *
+ * @param  string  $origins  The origins the label records, comma separated.
+ *
+ * @return array<string, string> The answer keyed by command pattern.
+ */
+function hardenedAdminLabel(string $origins = 'localhost:2019,127.0.0.1:2019'): array
+{
+    return ['*Labels*dev.rift.admin*' => $origins . "\n"];
 }
 
 /**

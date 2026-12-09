@@ -167,6 +167,40 @@ describe('caCertFilename()', function (): void {
     });
 });
 
+describe('adminOrigin()', function (): void {
+    it('returns the origin of the admin URL', function (string $admin, string $origin): void {
+        expect((new RouterConfig(admin: $admin))->adminOrigin())->toBe($origin);
+    })->with([
+        'the default' => ['http://localhost:2019', 'http://localhost:2019'],
+        'a loopback address' => ['http://127.0.0.1:2019', 'http://127.0.0.1:2019'],
+        'another host and port' => ['https://router.internal:2020', 'https://router.internal:2020'],
+        'no port' => ['http://localhost', 'http://localhost'],
+        'a path' => ['http://localhost:2019/admin', 'http://localhost:2019'],
+    ]);
+
+    it('falls back to http on localhost for an admin URL it cannot read', function (): void {
+        expect((new RouterConfig(admin: 'not a url'))->adminOrigin())->toBe('http://localhost');
+    });
+});
+
+describe('adminOrigins()', function (): void {
+    it('accepts the localhost and 127.0.0.1 forms whichever one the admin URL names', function (string $admin): void {
+        expect((new RouterConfig(admin: $admin))->adminOrigins())->toBe(['localhost:2019', '127.0.0.1:2019']);
+    })->with([
+        'localhost' => ['http://localhost:2019'],
+        '127.0.0.1' => ['http://127.0.0.1:2019'],
+    ]);
+
+    it('also accepts another host the admin URL names, on its port', function (): void {
+        expect((new RouterConfig(admin: 'http://router.internal:2020'))->adminOrigins())
+            ->toBe(['localhost:2020', '127.0.0.1:2020', 'router.internal:2020']);
+    });
+
+    it('leaves the port off when the admin URL names none', function (): void {
+        expect((new RouterConfig(admin: 'http://localhost'))->adminOrigins())->toBe(['localhost', '127.0.0.1']);
+    });
+});
+
 describe('named()', function (): void {
     it('returns the same router when no name is pinned', function (): void {
         $router = new RouterConfig();

@@ -81,7 +81,7 @@ describe('when the router cannot be stopped', function (): void {
 
 describe('when the router cannot be started', function (): void {
     beforeEach(function (): void {
-        host(project(), ['*docker*ps*' => '', "*docker*'run'*" => Process::result(exitCode: 1)]);
+        host(project(), ["*docker*'run'*" => Process::result(exitCode: 1), '*docker*ps*' => '']);
         caddy([]);
     });
 
