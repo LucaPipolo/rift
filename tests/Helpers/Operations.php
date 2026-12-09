@@ -53,11 +53,13 @@ function routerServing(array $routes, array $domains = ['myapp.test']): void
 }
 
 /**
- * Bind the shared router with a Linux certificate authority trusting from a scratch directory.
+ * Bind the shared router with a certificate authority trusting from a scratch directory on Linux.
  *
- * @return string The trust directory the CA is installed into.
+ * @param  string  $os  The operating system family the CA runs on.
+ *
+ * @return string The Linux trust directory the CA is installed into.
  */
-function routerWithScratchTrustStore(): string
+function routerWithScratchTrustStore(string $os = 'Linux'): string
 {
     $directory = scratch();
     $config = app(RouterConfig::class);
@@ -67,7 +69,7 @@ function routerWithScratchTrustStore(): string
         $config,
         new CaddyAdmin($config),
         $docker,
-        new CertificateAuthority($config, $docker, 'Linux', $directory),
+        new CertificateAuthority($config, $docker, $os, $directory),
         app(PortProbe::class),
         app(Network::class),
     ));

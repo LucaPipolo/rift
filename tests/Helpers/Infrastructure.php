@@ -125,6 +125,30 @@ function hardenedAdminLabel(string $origins = 'localhost:2019,127.0.0.1:2019'): 
 }
 
 /**
+ * Write the record of a root rift trusted for a router, as trusting it would.
+ *
+ * Call after the global config moved to a scratch directory, since records
+ * live beside it.
+ *
+ * @param  string  $fingerprint  The root's SHA-256 fingerprint.
+ * @param  string  $router  The router the root was trusted for.
+ *
+ * @return string The recorded copy's path.
+ */
+function recordTrustedRoot(string $fingerprint, string $router = 'rift-router'): string
+{
+    $directory = dirname(RouterConfig::path()) . '/trusted/' . $router;
+
+    if (! is_dir($directory)) {
+        mkdir($directory, 0o777, true);
+    }
+
+    file_put_contents("{$directory}/{$fingerprint}.crt", "root {$fingerprint}\n");
+
+    return "{$directory}/{$fingerprint}.crt";
+}
+
+/**
  * Point the global rift config at a fresh scratch directory.
  *
  * @return string The directory XDG_CONFIG_HOME now names.

@@ -70,6 +70,7 @@ final class DoctorCommand extends RiftCommand
         Ui::heading('router');
         $this->checkBindAddress($router, $network);
         $this->checkRouter($router);
+        $this->checkTrustedRoots($router);
         $this->checkOrphans($router);
 
         return $this->finish();
@@ -292,6 +293,31 @@ final class DoctorCommand extends RiftCommand
     }
 
     /**
+     * Warn about Caddy roots in the System keychain that rift cannot account for.
+     *
+     * Only a warning, because rift cannot tell whether another tool still uses them.
+     *
+     * @param  Router  $router  The shared router.
+     *
+     * @return void
+     */
+    private function checkTrustedRoots(Router $router): void
+    {
+        $count = count($router->ca->unaccountedRoots());
+
+        if ($count === 0) {
+            return;
+        }
+
+        $this->caution(
+            sprintf('%d other Caddy root%s trusted in the System keychain', $count, $count === 1 ? ' is' : 's are'),
+            'Rift only removes the roots it trusted for a router, once it trusts a newer one. If no other tool uses'
+            . " these, find them with `security find-certificate -a -c 'Caddy Local Authority' -Z"
+            . ' /Library/Keychains/System.keychain` and delete them in Keychain Access.',
+        );
+    }
+
+    /**
      * Check for other Caddy routers competing for the router's web ports, offering to remove them.
      *
      * @param  Router  $router  The shared router.
@@ -351,6 +377,20 @@ final class DoctorCommand extends RiftCommand
         if ($fix !== '') {
             Ui::hint($fix);
         }
+    }
+
+    /**
+     * Render a warning worth knowing about that is not a problem, so it leaves the exit code alone.
+     *
+     * @param  string  $label  What was found.
+     * @param  string  $hint  What the user can do about it.
+     *
+     * @return void
+     */
+    private function caution(string $label, string $hint): void
+    {
+        Ui::item('!', 'yellow', $label);
+        Ui::hint($hint);
     }
 
     /**

@@ -62,6 +62,8 @@ final class TrustCommand extends RiftCommand
             }
 
             if ($ca->isTrusted()) {
+                $ca->remember();
+
                 return Outcome::skipped('already trusted');
             }
 

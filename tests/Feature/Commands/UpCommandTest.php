@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Config\ProjectRegistry;
+use App\Config\RouterConfig;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
@@ -284,6 +285,12 @@ describe('when the CA is already trusted on Linux', function (): void {
 
     it('skips trusting the CA', function (): void {
         artisan('up')->expectsOutputToContain('already trusted');
+    });
+
+    it('records the trusted root so a newer one replaces it', function (): void {
+        artisan('up')->run();
+
+        expect(dirname(RouterConfig::path()) . '/trusted/rift-router/ABCD.crt')->toBeFile();
     });
 
     it('does not ask sudo to trust it again', function (): void {

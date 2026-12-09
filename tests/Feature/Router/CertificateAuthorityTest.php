@@ -112,6 +112,14 @@ describe('extract()', function (): void {
 });
 
 describe('fingerprint()', function (): void {
+    it('returns the fingerprint in upper case', function (): void {
+        Process::fake(['*openssl*' => "sha256 Fingerprint=ab:cd:ef\n"]);
+        $ca = certificateAuthorityOn('Linux');
+        file_put_contents($ca->path(), 'CERT');
+
+        expect($ca->fingerprint())->toBe('ABCDEF');
+    });
+
     it('returns the SHA-256 fingerprint without colons', function (): void {
         Process::fake(['*openssl*' => "sha256 Fingerprint=AB:CD:EF:01\n"]);
         $ca = certificateAuthorityOn('Linux');
@@ -162,6 +170,17 @@ describe('fingerprint()', function (): void {
 });
 
 describe('isTrusted()', function (): void {
+    it('returns false on macOS when the System keychain holds only a longer fingerprint', function (): void {
+        Process::fake([
+            '*openssl*' => "sha256 Fingerprint=AB:CD:EF\n",
+            '*find-certificate*' => "SHA-256 hash: ABCDEF01\n",
+        ]);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'CERT');
+
+        expect($ca->isTrusted())->toBeFalse();
+    });
+
     it('returns false when the local copy has no fingerprint', function (string $os): void {
         Process::fake(['*' => '']);
 
@@ -310,6 +329,281 @@ describe('trust()', function (): void {
         Process::fake(['*update-ca-certificates*' => Process::result(exitCode: 1), '*' => '']);
 
         expect(certificateAuthorityOn('Linux')->trust())->toBeFalse();
+    });
+
+    it('records the root it trusted beside the global config', function (string $os): void {
+        Process::fake(['*openssl*' => "sha256 Fingerprint=AB:CD:EF\n", '*' => '']);
+        $ca = certificateAuthorityOn($os);
+        file_put_contents($ca->path(), 'NEW CERT');
+
+        $ca->trust();
+
+        expect(file_get_contents(dirname(RouterConfig::path()) . '/trusted/rift-router/ABCDEF.crt'))->toBe('NEW CERT');
+    })->with([
+        'macOS' => ['Darwin'],
+        'Linux' => ['Linux'],
+    ]);
+
+    it('records nothing when the root cannot be added', function (string $os, string $failing): void {
+        Process::fake(['*openssl*' => "sha256 Fingerprint=AB:CD:EF\n", $failing => Process::result(exitCode: 1), '*' => '']);
+        $ca = certificateAuthorityOn($os);
+        file_put_contents($ca->path(), 'NEW CERT');
+
+        $ca->trust();
+
+        expect(dirname(RouterConfig::path()) . '/trusted')->not->toBeDirectory();
+    })->with([
+        'macOS' => ['Darwin', '*add-trusted-cert*'],
+        'Linux' => ['Linux', '*sudo*cp*'],
+    ]);
+
+    it('removes the root it trusted before for the router from the System keychain on macOS', function (): void {
+        Process::fake(['*openssl*' => "sha256 Fingerprint=AB:CD:EF\n", '*' => '']);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'NEW CERT');
+        $old = recordTrustedRoot('012345');
+
+        $ca->trust();
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === [
+            'sudo', 'security', 'remove-trusted-cert', '-d', $old,
+        ]);
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === [
+            'sudo', 'security', 'delete-certificate', '-Z', '012345', '/Library/Keychains/System.keychain',
+        ]);
+    });
+
+    it('forgets a root once the System keychain deleted it', function (): void {
+        Process::fake(['*openssl*' => "sha256 Fingerprint=AB:CD:EF\n", '*' => '']);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'NEW CERT');
+        $old = recordTrustedRoot('012345');
+
+        $ca->trust();
+
+        expect($old)->not->toBeFile();
+    });
+
+    it('forgets a root the System keychain no longer holds', function (): void {
+        Process::fake([
+            '*openssl*' => "sha256 Fingerprint=AB:CD:EF\n",
+            '*delete-certificate*' => Process::result(exitCode: 44),
+            '*find-certificate*' => "SHA-256 hash: ABCDEF\n",
+            '*' => '',
+        ]);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'NEW CERT');
+        $old = recordTrustedRoot('012345');
+
+        $ca->trust();
+
+        expect($old)->not->toBeFile();
+    });
+
+    // Kept so the next trust tries again, and doctor reports it meanwhile.
+    it('keeps the record of a root it could not delete', function (string $listing, int $exitCode): void {
+        Process::fake([
+            '*openssl*' => "sha256 Fingerprint=AB:CD:EF\n",
+            '*delete-certificate*' => Process::result(exitCode: 1),
+            '*find-certificate*' => Process::result(output: $listing, exitCode: $exitCode),
+            '*' => '',
+        ]);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'NEW CERT');
+        $old = recordTrustedRoot('012345');
+
+        $ca->trust();
+
+        expect($old)->toBeFile();
+    })->with([
+        'the keychain still holds it' => ["SHA-256 hash: 012345\n", 0],
+        'the keychain cannot be searched' => ['', 1],
+    ]);
+
+    it('returns true when a root it trusted before cannot be removed', function (): void {
+        Process::fake([
+            '*openssl*' => "sha256 Fingerprint=AB:CD:EF\n",
+            '*delete-certificate*' => Process::result(exitCode: 1),
+            '*find-certificate*' => "SHA-256 hash: 012345\n",
+            '*' => '',
+        ]);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'NEW CERT');
+        recordTrustedRoot('012345');
+
+        expect($ca->trust())->toBeTrue();
+    });
+
+    it('never removes a root recorded for another router', function (): void {
+        Process::fake(['*openssl*' => "sha256 Fingerprint=AB:CD:EF\n", '*' => '']);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'NEW CERT');
+        $other = recordTrustedRoot('012345', 'other-router');
+
+        $ca->trust();
+
+        Process::assertNotRan(fn (PendingProcess $process): bool => in_array('delete-certificate', (array) $process->command, true));
+        expect($other)->toBeFile();
+    });
+
+    it('never removes the root it just trusted', function (string $recorded): void {
+        Process::fake(['*openssl*' => "sha256 Fingerprint=AB:CD:EF\n", '*' => '']);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'NEW CERT');
+        recordTrustedRoot($recorded);
+
+        $ca->trust();
+
+        Process::assertNotRan(fn (PendingProcess $process): bool => in_array('delete-certificate', (array) $process->command, true));
+    })->with([
+        'recorded as openssl prints it' => ['ABCDEF'],
+        'recorded in another case' => ['abcdef'],
+    ]);
+
+    it('removes nothing when the root cannot be added', function (): void {
+        Process::fake(['*openssl*' => "sha256 Fingerprint=AB:CD:EF\n", '*add-trusted-cert*' => Process::result(exitCode: 1), '*' => '']);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'NEW CERT');
+        $old = recordTrustedRoot('012345');
+
+        $ca->trust();
+
+        Process::assertNotRan(fn (PendingProcess $process): bool => in_array('remove-trusted-cert', (array) $process->command, true));
+        Process::assertNotRan(fn (PendingProcess $process): bool => in_array('delete-certificate', (array) $process->command, true));
+        expect($old)->toBeFile();
+    });
+
+    it('removes nothing when the trusted root has no fingerprint', function (): void {
+        Process::fake(['*openssl*' => Process::result(exitCode: 1), '*' => '']);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'NEW CERT');
+        $old = recordTrustedRoot('012345');
+
+        $ca->trust();
+
+        Process::assertNotRan(fn (PendingProcess $process): bool => in_array('delete-certificate', (array) $process->command, true));
+        expect(glob(dirname($old) . '/*'))->toBe([$old]);
+    });
+
+    // Trusting the new root overwrote the router's one file in the trust store.
+    it('forgets the root it trusted before without touching the keychain on Linux', function (): void {
+        Process::fake(['*openssl*' => "sha256 Fingerprint=AB:CD:EF\n", '*' => '']);
+        $ca = certificateAuthorityOn('Linux');
+        file_put_contents($ca->path(), 'NEW CERT');
+        $old = recordTrustedRoot('012345');
+
+        $ca->trust();
+
+        Process::assertNotRan(fn (PendingProcess $process): bool => in_array('security', (array) $process->command, true));
+        expect($old)->not->toBeFile();
+    });
+});
+
+describe('remember()', function (): void {
+    it('records the local copy as a root trusted for the router', function (): void {
+        Process::fake(['*openssl*' => "sha256 Fingerprint=AB:CD:EF\n"]);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'CERT');
+
+        $ca->remember();
+
+        expect(file_get_contents(dirname(RouterConfig::path()) . '/trusted/rift-router/ABCDEF.crt'))->toBe('CERT');
+    });
+
+    it('records nothing when the local copy has no fingerprint', function (): void {
+        Process::fake(['*' => '']);
+        $ca = certificateAuthorityOn('Darwin');
+
+        $ca->remember();
+
+        expect(dirname(RouterConfig::path()) . '/trusted')->not->toBeDirectory();
+    });
+
+    it('lets the next trust remove the root it recorded', function (): void {
+        Process::fake([
+            '*openssl*' => Process::sequence()
+                ->push(Process::result("sha256 Fingerprint=01:23:45\n"))
+                ->push(Process::result("sha256 Fingerprint=AB:CD:EF\n")),
+            '*' => '',
+        ]);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'OLD CERT');
+        $ca->remember();
+        file_put_contents($ca->path(), 'NEW CERT');
+
+        $ca->trust();
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === [
+            'sudo', 'security', 'delete-certificate', '-Z', '012345', '/Library/Keychains/System.keychain',
+        ]);
+    });
+});
+
+describe('unaccountedRoots()', function (): void {
+    it('returns the Caddy roots that are neither the current root nor recorded for another router', function (): void {
+        Process::fake([
+            '*openssl*' => "sha256 Fingerprint=AB:CD:EF\n",
+            '*find-certificate*' => "SHA-256 hash: ABCDEF\nSHA-256 hash: 111111\nSHA-256 hash: 222222\n",
+        ]);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'CERT');
+        recordTrustedRoot('111111', 'other-router');
+
+        expect($ca->unaccountedRoots())->toBe(['222222']);
+    });
+
+    it('returns a root of this router that could not be removed', function (): void {
+        Process::fake([
+            '*openssl*' => "sha256 Fingerprint=AB:CD:EF\n",
+            '*find-certificate*' => "SHA-256 hash: ABCDEF\nSHA-256 hash: 111111\n",
+        ]);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'CERT');
+        recordTrustedRoot('ABCDEF');
+        recordTrustedRoot('111111');
+
+        expect($ca->unaccountedRoots())->toBe(['111111']);
+    });
+
+    it('searches the System keychain for Caddy roots only', function (): void {
+        Process::fake(['*' => '']);
+
+        certificateAuthorityOn('Darwin')->unaccountedRoots();
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === [
+            'security', 'find-certificate', '-a', '-c', 'Caddy Local Authority', '-Z', '/Library/Keychains/System.keychain',
+        ]);
+    });
+
+    it('matches fingerprints in any case', function (): void {
+        Process::fake([
+            '*openssl*' => "sha256 Fingerprint=ab:cd:ef\n",
+            '*find-certificate*' => "sha-256 hash: abcdef\nsha-256 hash: fedcba\n",
+        ]);
+        $ca = certificateAuthorityOn('Darwin');
+        file_put_contents($ca->path(), 'CERT');
+
+        expect($ca->unaccountedRoots())->toBe(['FEDCBA']);
+    });
+
+    it('returns every Caddy root when there is no local copy to compare with', function (): void {
+        Process::fake(['*find-certificate*' => "SHA-256 hash: ABCDEF\n", '*' => '']);
+
+        expect(certificateAuthorityOn('Darwin')->unaccountedRoots())->toBe(['ABCDEF']);
+    });
+
+    it('returns an empty list when the System keychain cannot be searched', function (): void {
+        Process::fake(['*find-certificate*' => Process::result(output: "SHA-256 hash: ABCDEF\n", exitCode: 1), '*' => '']);
+
+        expect(certificateAuthorityOn('Darwin')->unaccountedRoots())->toBe([]);
+    });
+
+    it('returns an empty list on Linux without searching anything', function (): void {
+        Process::fake();
+
+        expect(certificateAuthorityOn('Linux')->unaccountedRoots())->toBe([]);
+
+        Process::assertNothingRan();
     });
 });
 

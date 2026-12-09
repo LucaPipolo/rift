@@ -65,6 +65,63 @@ describe('when every check passes', function (): void {
     });
 });
 
+describe('on macOS when a Caddy root rift does not account for is trusted', function (): void {
+    beforeEach(function (): void {
+        doctorPassingMachine([
+            '*find-certificate*Caddy Local Authority*' => "SHA-256 hash: ABCDEF\nSHA-256 hash: 012345\n",
+            '*find-certificate*' => "SHA-256 hash: ABCDEF\n",
+        ]);
+        routerWithScratchTrustStore('Darwin');
+        routerServing([statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')]);
+    });
+
+    it('warns about the root', function (): void {
+        artisan('doctor')->expectsOutputToContain('! 1 other Caddy root is trusted in the System keychain');
+    });
+
+    it('explains how to find and delete it', function (): void {
+        artisan('doctor')->expectsOutputToContain(
+            'Rift only removes the roots it trusted for a router, once it trusts a newer one.',
+        );
+    });
+
+    // Another tool may still use the root, so it is no problem doctor can fix.
+    it('still finds everything checks out', function (): void {
+        artisan('doctor')->expectsOutputToContain('everything checks out');
+    });
+
+    it('exits with success', function (): void {
+        artisan('doctor')->assertExitCode(0);
+    });
+});
+
+describe('on macOS when several Caddy roots rift does not account for are trusted', function (): void {
+    beforeEach(function (): void {
+        doctorPassingMachine([
+            '*find-certificate*Caddy Local Authority*' => "SHA-256 hash: ABCDEF\nSHA-256 hash: 012345\nSHA-256 hash: 678901\n",
+            '*find-certificate*' => "SHA-256 hash: ABCDEF\n",
+        ]);
+        routerWithScratchTrustStore('Darwin');
+        routerServing([statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')]);
+    });
+
+    it('counts each of them', function (): void {
+        artisan('doctor')->expectsOutputToContain('! 2 other Caddy roots are trusted in the System keychain');
+    });
+});
+
+describe('on macOS when every trusted Caddy root is accounted for', function (): void {
+    beforeEach(function (): void {
+        doctorPassingMachine(['*find-certificate*' => "SHA-256 hash: ABCDEF\n"]);
+        routerWithScratchTrustStore('Darwin');
+        routerServing([statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')]);
+    });
+
+    it('does not warn about Caddy roots', function (): void {
+        artisan('doctor')->doesntExpectOutputToContain('Caddy root');
+    });
+});
+
 describe('when Docker is not running', function (): void {
     beforeEach(function (): void {
         doctorPassingMachine(['*docker*info*' => Process::result(exitCode: 1)]);
