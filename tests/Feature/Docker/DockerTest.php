@@ -359,6 +359,48 @@ describe('containerLabel()', function (): void {
     });
 });
 
+describe('publishedAddresses()', function (): void {
+    it('returns every host address the port is published on', function (): void {
+        Process::fake(['*PortBindings*' => '{"2019/tcp":[{"HostIp":"127.0.0.1","HostPort":"2019"},{"HostIp":"::","HostPort":"2019"}]}' . "\n"]);
+
+        expect((new Docker())->publishedAddresses('rift-router', 2019))->toBe(['127.0.0.1', '::']);
+    });
+
+    it('reports a port published without an address as published on every address', function (string $bindings): void {
+        Process::fake(['*PortBindings*' => $bindings]);
+
+        expect((new Docker())->publishedAddresses('rift-router', 2019))->toBe(['0.0.0.0']);
+    })->with([
+        'an empty address' => ['{"2019/tcp":[{"HostIp":"","HostPort":"2019"}]}'],
+        'no address' => ['{"2019/tcp":[{"HostPort":"2019"}]}'],
+        'an unreadable mapping' => ['{"2019/tcp":["2019"]}'],
+    ]);
+
+    it('reads the bindings from the container config, so stopped containers are covered', function (): void {
+        Process::fake(['*' => '']);
+
+        (new Docker())->publishedAddresses('rift-router', 2019);
+
+        Process::assertRan(['docker', 'inspect', '--format', '{{json .HostConfig.PortBindings}}', 'rift-router']);
+    });
+
+    it('returns an empty list when the port is not published', function (string $bindings): void {
+        Process::fake(['*PortBindings*' => $bindings]);
+
+        expect((new Docker())->publishedAddresses('rift-router', 2019))->toBe([]);
+    })->with([
+        'other ports only' => ['{"80/tcp":[{"HostIp":"","HostPort":"80"}]}'],
+        'no bindings' => ['{}'],
+        'null bindings' => ['null'],
+    ]);
+
+    it('returns an empty list when the container does not exist', function (): void {
+        Process::fake(['*PortBindings*' => Process::result(output: '{"2019/tcp":[{"HostIp":"","HostPort":"2019"}]}', exitCode: 1)]);
+
+        expect((new Docker())->publishedAddresses('rift-router', 2019))->toBe([]);
+    });
+});
+
 describe('containersFromImage()', function (): void {
     it('returns the name of every container built from the image', function (): void {
         Process::fake(['*ancestor=caddy:latest*' => "rift-router\nother-router\n"]);

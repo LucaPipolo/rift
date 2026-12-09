@@ -36,6 +36,14 @@ describe('when every check passes', function (): void {
         artisan('doctor')->expectsOutputToContain('✓ rift-router is running');
     });
 
+    it('confirms the admin API is only reachable from this machine', function (): void {
+        artisan('doctor')->expectsOutputToContain('✓ Router admin API is only reachable from this machine');
+    });
+
+    it('confirms the admin API rejects requests from websites', function (): void {
+        artisan('doctor')->expectsOutputToContain('✓ Router admin API rejects requests from websites');
+    });
+
     it('confirms the admin API is answering', function (): void {
         artisan('doctor')->expectsOutputToContain('✓ Router admin API is answering');
     });
@@ -54,6 +62,63 @@ describe('when every check passes', function (): void {
 
     it('exits with success', function (): void {
         artisan('doctor')->assertExitCode(0);
+    });
+});
+
+describe('on macOS when a Caddy root rift does not account for is trusted', function (): void {
+    beforeEach(function (): void {
+        doctorPassingMachine([
+            '*find-certificate*Caddy Local Authority*' => "SHA-256 hash: ABCDEF\nSHA-256 hash: 012345\n",
+            '*find-certificate*' => "SHA-256 hash: ABCDEF\n",
+        ]);
+        routerWithScratchTrustStore('Darwin');
+        routerServing([statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')]);
+    });
+
+    it('warns about the root', function (): void {
+        artisan('doctor')->expectsOutputToContain('! 1 other Caddy root is trusted in the System keychain');
+    });
+
+    it('explains how to find and delete it', function (): void {
+        artisan('doctor')->expectsOutputToContain(
+            'Rift only removes the roots it trusted for a router, once it trusts a newer one.',
+        );
+    });
+
+    // Another tool may still use the root, so it is no problem doctor can fix.
+    it('still finds everything checks out', function (): void {
+        artisan('doctor')->expectsOutputToContain('everything checks out');
+    });
+
+    it('exits with success', function (): void {
+        artisan('doctor')->assertExitCode(0);
+    });
+});
+
+describe('on macOS when several Caddy roots rift does not account for are trusted', function (): void {
+    beforeEach(function (): void {
+        doctorPassingMachine([
+            '*find-certificate*Caddy Local Authority*' => "SHA-256 hash: ABCDEF\nSHA-256 hash: 012345\nSHA-256 hash: 678901\n",
+            '*find-certificate*' => "SHA-256 hash: ABCDEF\n",
+        ]);
+        routerWithScratchTrustStore('Darwin');
+        routerServing([statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')]);
+    });
+
+    it('counts each of them', function (): void {
+        artisan('doctor')->expectsOutputToContain('! 2 other Caddy roots are trusted in the System keychain');
+    });
+});
+
+describe('on macOS when every trusted Caddy root is accounted for', function (): void {
+    beforeEach(function (): void {
+        doctorPassingMachine(['*find-certificate*' => "SHA-256 hash: ABCDEF\n"]);
+        routerWithScratchTrustStore('Darwin');
+        routerServing([statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')]);
+    });
+
+    it('does not warn about Caddy roots', function (): void {
+        artisan('doctor')->doesntExpectOutputToContain('Caddy root');
     });
 });
 
@@ -229,7 +294,7 @@ describe('when the router is not running', function (): void {
 
 describe('when the running router was started with other ports', function (): void {
     beforeEach(function (): void {
-        doctorPassingMachine(['*Config.Labels*' => "127.0.0.2:80:443\n"]);
+        doctorPassingMachine(['*Labels*dev.rift.binding*' => "127.0.0.2:80:443\n"]);
         routerServing([statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')]);
     });
 
@@ -239,6 +304,56 @@ describe('when the running router was started with other ports', function (): vo
 
     it('keeps the router network check passing', function (): void {
         artisan('doctor')->doesntExpectOutputToContain('Add `networks: [default, router]`');
+    });
+
+    it('exits with failure', function (): void {
+        artisan('doctor')->assertExitCode(1);
+    });
+});
+
+describe('when the router publishes its admin API beyond this machine', function (): void {
+    beforeEach(function (): void {
+        doctorPassingMachine(['*PortBindings*' => adminOnEveryAddress()]);
+        routerServing([statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')]);
+    });
+
+    it('reports the admin API as reachable from elsewhere', function (): void {
+        artisan('doctor')->expectsOutputToContain('✗ Router admin API is only reachable from this machine');
+    });
+
+    it('names the addresses and how to recreate the router', function (): void {
+        artisan('doctor')->expectsOutputToContain(
+            'It is published on 0.0.0.0, so anyone on your network can rewrite the router\'s config and reach its'
+            . ' certificate authority. Run `rift router:restart` to recreate it on 127.0.0.1.',
+        );
+    });
+
+    it('exits with failure', function (): void {
+        artisan('doctor')->assertExitCode(1);
+    });
+});
+
+describe('when the router was started without the current admin settings', function (): void {
+    beforeEach(function (): void {
+        doctorPassingMachine(['*Labels*dev.rift.admin*' => '']);
+        caddyBeforeOriginCheck([
+            '/config/apps/http/servers/main/routes' => [statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')],
+        ]);
+    });
+
+    it('reports that websites could reach the admin API', function (): void {
+        artisan('doctor')->expectsOutputToContain('✗ Router admin API rejects requests from websites');
+    });
+
+    it('suggests restarting the router', function (): void {
+        artisan('doctor')->expectsOutputToContain(
+            'It was started without rift\'s current admin settings, so a website could read the router\'s config.'
+            . ' Run `rift router:restart`.',
+        );
+    });
+
+    it('still reads the routes from the admin API', function (): void {
+        artisan('doctor')->expectsOutputToContain('· 1 route registered');
     });
 
     it('exits with failure', function (): void {
@@ -436,7 +551,7 @@ describe('when the project domain resolves to a loopback address this machine do
 describe('when the router binds an address of its own', function (): void {
     beforeEach(function (): void {
         // The running router was started with the bind address.
-        doctorPassingMachine(['*Config.Labels*' => "127.0.0.2:80:443\n"], routerConfig: "router:\n  bind: 127.0.0.2\n");
+        doctorPassingMachine(['*Labels*dev.rift.binding*' => "127.0.0.2:80:443\n"], routerConfig: "router:\n  bind: 127.0.0.2\n");
         routerServing([statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')]);
     });
 

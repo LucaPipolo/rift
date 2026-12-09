@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Config\RouterConfig;
 use Illuminate\Process\PendingProcess;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Sleep;
@@ -80,6 +81,13 @@ describe('when the CA is already trusted', function (): void {
 
     it('skips trusting the CA again', function (): void {
         artisan('trust')->expectsOutputToContain('already trusted');
+    });
+
+    // Adopts a root trusted before rift recorded them, so it goes once the CA changes.
+    it('records the trusted root so a newer one replaces it', function (): void {
+        artisan('trust')->run();
+
+        expect(dirname(RouterConfig::path()) . '/trusted/rift-router/ABCDEF.crt')->toBeFile();
     });
 
     it('does not ask for sudo', function (): void {

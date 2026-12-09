@@ -49,6 +49,21 @@ describe('when the router is running', function (): void {
     });
 });
 
+describe('when the router publishes its admin API beyond this machine', function (): void {
+    beforeEach(function (): void {
+        host(project(), ['*PortBindings*' => adminOnEveryAddress()]);
+        routerServing([]);
+    });
+
+    it('recreates the router with its admin API on this machine only', function (): void {
+        artisan('router:restart')->run();
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'rm', '-f', 'rift-router']);
+        Process::assertRan(fn (PendingProcess $process): bool => ($process->command[1] ?? null) === 'run'
+            && in_array('127.0.0.1:2019:2019', (array) $process->command, true));
+    });
+});
+
 describe('when the router cannot be stopped', function (): void {
     beforeEach(function (): void {
         host(project(), ['*docker*stop*' => Process::result(exitCode: 1)]);
@@ -66,7 +81,7 @@ describe('when the router cannot be stopped', function (): void {
 
 describe('when the router cannot be started', function (): void {
     beforeEach(function (): void {
-        host(project(), ['*docker*ps*' => '', "*docker*'run'*" => Process::result(exitCode: 1)]);
+        host(project(), ["*docker*'run'*" => Process::result(exitCode: 1), '*docker*ps*' => '']);
         caddy([]);
     });
 

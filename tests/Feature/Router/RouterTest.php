@@ -143,9 +143,142 @@ describe('ensureNetwork()', function (): void {
 
 describe('ensureRunning()', function (): void {
     it('returns false when the router is already running', function (): void {
-        Process::fake(['*docker*ps*' => "rift-router\n", '*' => '']);
+        Process::fake(['*docker*ps*' => "rift-router\n", ...hardenedAdminLabel(), '*' => '']);
 
         expect(routerUsingAdmin(caddy([]))->ensureRunning())->toBeFalse();
+    });
+
+    it('leaves a running router alone when its admin API stays on this machine', function (): void {
+        Process::fake([
+            '*docker*ps*' => "rift-router\n",
+            '*PortBindings*' => '{"2019/tcp":[{"HostIp":"127.0.0.1","HostPort":"2019"}]}',
+            ...hardenedAdminLabel(),
+            '*' => '',
+        ]);
+
+        routerUsingAdmin(caddy([]))->ensureRunning();
+
+        Process::assertNotRan(fn (PendingProcess $process): bool => in_array($process->command[1] ?? null, ['rm', 'run'], true));
+    });
+
+    it('replaces a running router whose admin API is published beyond this machine', function (): void {
+        Process::fake(['*docker*ps*' => "rift-router\n", '*PortBindings*' => adminOnEveryAddress(), ...hardenedAdminLabel(), '*' => '']);
+
+        routerUsingAdmin(caddy([]))->ensureRunning();
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'rm', '-f', 'rift-router']);
+        Process::assertRan(fn (PendingProcess $process): bool => ($process->command[1] ?? null) === 'run'
+            && in_array('127.0.0.1:2019:2019', (array) $process->command, true));
+    });
+
+    it('returns true when it replaces a running router', function (): void {
+        Process::fake(['*docker*ps*' => "rift-router\n", '*PortBindings*' => adminOnEveryAddress(), ...hardenedAdminLabel(), '*' => '']);
+
+        expect(routerUsingAdmin(caddy([]))->ensureRunning())->toBeTrue();
+    });
+
+    // A start that fails later on must not leave the admin API open to the network.
+    it('removes a running router with an exposed admin API before checking the bind address', function (): void {
+        Process::fake(['*docker*ps*' => "rift-router\n", '*PortBindings*' => adminOnEveryAddress(), ...hardenedAdminLabel(), '*' => '']);
+
+        expect(fn () => routerUsingAdmin(caddy([]), new RouterConfig(binding: new PortBinding('127.0.0.3')))->ensureRunning())
+            ->toThrow(AddressNotAssignedException::class);
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'rm', '-f', 'rift-router']);
+    });
+
+    it('throws a RouterException when a running router with an exposed admin API cannot be removed', function (): void {
+        Process::fake([
+            '*docker*ps*' => "rift-router\n",
+            '*PortBindings*' => adminOnEveryAddress(),
+            ...hardenedAdminLabel(),
+            "'docker' 'rm'*" => Process::result(exitCode: 1),
+            '*' => '',
+        ]);
+
+        routerUsingAdmin(caddy([]))->ensureRunning();
+    })->throws(
+        RouterException::class,
+        'Could not remove rift-router, which exposes its admin API. Remove it with `docker rm -f rift-router`, then try again.',
+    );
+
+    it('recreates a stopped container whose admin API is published beyond this machine', function (): void {
+        Process::fake([
+            "'docker' 'ps' '-a' '--format' '{{.Names}}'" => "rift-router\n",
+            '*PortBindings*' => adminOnEveryAddress(),
+            ...hardenedAdminLabel(),
+            '*' => '',
+        ]);
+
+        routerUsingAdmin(caddy([]))->ensureRunning();
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'rm', '-f', 'rift-router']);
+        Process::assertRan(fn (PendingProcess $process): bool => ($process->command[1] ?? null) === 'run');
+    });
+
+    it('does not start a stopped container whose admin API is published beyond this machine', function (): void {
+        Process::fake([
+            "'docker' 'ps' '-a' '--format' '{{.Names}}'" => "rift-router\n",
+            '*PortBindings*' => adminOnEveryAddress(),
+            ...hardenedAdminLabel(),
+            '*' => '',
+        ]);
+
+        routerUsingAdmin(caddy([]))->ensureRunning();
+
+        Process::assertNotRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'start', 'rift-router']);
+    });
+
+    it('replaces a running router not started with the current admin settings', function (string $origins): void {
+        Process::fake(['*docker*ps*' => "rift-router\n", '*Labels*dev.rift.admin*' => $origins, '*' => '']);
+
+        routerUsingAdmin(caddy([]))->ensureRunning();
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'rm', '-f', 'rift-router']);
+        Process::assertRan(fn (PendingProcess $process): bool => ($process->command[1] ?? null) === 'run');
+    })->with([
+        'no label, from before the Origin check' => [''],
+        'the origins of another admin URL' => ["localhost:2020,127.0.0.1:2020\n"],
+    ]);
+
+    it('recreates a stopped container from before the Origin check instead of starting it', function (): void {
+        Process::fake(["'docker' 'ps' '-a' '--format' '{{.Names}}'" => "rift-router\n", '*' => '']);
+
+        routerUsingAdmin(caddy([]))->ensureRunning();
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'rm', '-f', 'rift-router']);
+        Process::assertNotRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'start', 'rift-router']);
+    });
+
+    // Written from the container's own command, so every restart and reboot starts hardened.
+    it('starts Caddy from a base config whose admin API demands a known Origin', function (): void {
+        Process::fake(['*' => '']);
+
+        routerUsingAdmin(caddy([]))->ensureRunning();
+
+        Process::assertRan(function (PendingProcess $process): bool {
+            $variables = array_values(array_filter((array) $process->command, fn (string $argument): bool => str_starts_with($argument, 'RIFT_CADDY_CONFIG=')));
+            $config = $variables === [] ? null : json_decode(substr($variables[0], strlen('RIFT_CADDY_CONFIG=')), true);
+
+            return data_get($config, 'admin') === [
+                'listen' => '0.0.0.0:2019',
+                'enforce_origin' => true,
+                'origins' => ['localhost:2019', '127.0.0.1:2019'],
+            ];
+        });
+    });
+
+    it('labels the container with the origins of the configured admin URL', function (): void {
+        Process::fake(['*' => '']);
+        caddy([]);
+
+        routerUsingAdmin(new CaddyAdmin(new RouterConfig(admin: 'http://router.internal:2020')), new RouterConfig(admin: 'http://router.internal:2020'))->ensureRunning();
+
+        Process::assertRan(fn (PendingProcess $process): bool => in_array(
+            'dev.rift.admin=localhost:2020,127.0.0.1:2020,router.internal:2020',
+            (array) $process->command,
+            true,
+        ));
     });
 
     it('throws a PortConflictException when another container holds the web ports', function (): void {
@@ -169,7 +302,7 @@ describe('ensureRunning()', function (): void {
     });
 
     it('starts the router container when it already exists', function (): void {
-        Process::fake(["'docker' 'ps' '-a' '--format' '{{.Names}}'" => "rift-router\n", '*' => '']);
+        Process::fake(["'docker' 'ps' '-a' '--format' '{{.Names}}'" => "rift-router\n", ...hardenedAdminLabel(), '*' => '']);
 
         routerUsingAdmin(caddy([]))->ensureRunning();
 
@@ -187,6 +320,7 @@ describe('ensureRunning()', function (): void {
             '--network', 'rift-router',
             '--restart', 'unless-stopped',
             '--label', 'dev.rift.binding=:80:443',
+            '--label', 'dev.rift.admin=localhost:2019,127.0.0.1:2019',
             '-p', '80:80',
             '-p', '443:443',
             '-p', '443:443/udp',
@@ -194,7 +328,10 @@ describe('ensureRunning()', function (): void {
             '-v', 'rift-router-data:/data',
             '-v', 'rift-router-config:/config',
             '-e', 'CADDY_ADMIN=0.0.0.0:2019',
+            '-e', 'RIFT_CADDY_CONFIG=' . json_encode(caddy([])->baseConfig(), JSON_THROW_ON_ERROR),
+            '--entrypoint', 'sh',
             'caddy:latest',
+            '-c', 'printf %s "$RIFT_CADDY_CONFIG" > /etc/caddy/rift.json && exec caddy run --config /etc/caddy/rift.json',
         ]);
     });
 
@@ -214,8 +351,9 @@ describe('ensureRunning()', function (): void {
         routerUsingAdmin(caddy([]), new RouterConfig(binding: new PortBinding(address: '127.0.0.2', http: 8080, https: 8443)))->ensureRunning();
 
         Process::assertRan(fn (PendingProcess $process): bool => is_array($process->command)
-            && array_slice($process->command, 9, 10) === [
+            && array_slice($process->command, 9, 12) === [
                 '--label', 'dev.rift.binding=127.0.0.2:8080:8443',
+                '--label', 'dev.rift.admin=localhost:2019,127.0.0.1:2019',
                 '-p', '127.0.0.2:8080:80',
                 '-p', '127.0.0.2:8443:443',
                 '-p', '127.0.0.2:8443:443/udp',
@@ -226,7 +364,8 @@ describe('ensureRunning()', function (): void {
     it('starts an existing container created with the configured bindings', function (): void {
         Process::fake([
             "'docker' 'ps' '-a' '--format' '{{.Names}}'" => "rift-router\n",
-            '*docker*inspect*' => "127.0.0.2:8080:8443\n",
+            '*Labels*dev.rift.binding*' => "127.0.0.2:8080:8443\n",
+            ...hardenedAdminLabel(),
             '*' => '',
         ]);
 
@@ -238,7 +377,8 @@ describe('ensureRunning()', function (): void {
     it('recreates an existing container created with other bindings', function (string $label): void {
         Process::fake([
             "'docker' 'ps' '-a' '--format' '{{.Names}}'" => "rift-router\n",
-            '*docker*inspect*' => $label,
+            '*Labels*dev.rift.binding*' => $label,
+            ...hardenedAdminLabel(),
             '*' => '',
         ]);
 
@@ -254,7 +394,8 @@ describe('ensureRunning()', function (): void {
     it('does not create a new container when the stale one cannot be removed', function (): void {
         Process::fake([
             "'docker' 'ps' '-a' '--format' '{{.Names}}'" => "rift-router\n",
-            '*docker*rm*' => Process::result(exitCode: 1),
+            "'docker' 'rm'*" => Process::result(exitCode: 1),
+            ...hardenedAdminLabel(),
             '*' => '',
         ]);
 
@@ -323,6 +464,56 @@ describe('isStale()', function (): void {
         Process::fake(['*' => '']);
 
         expect(routerUsingAdmin(caddy([]))->isStale())->toBeFalse();
+    });
+});
+
+describe('exposedAdminAddresses()', function (): void {
+    it('returns every address other than 127.0.0.1 the admin API is published on', function (): void {
+        Process::fake(['*PortBindings*' => '{"2019/tcp":[{"HostIp":"127.0.0.1","HostPort":"2019"},{"HostIp":"","HostPort":"2019"},{"HostIp":"::","HostPort":"2019"}]}']);
+
+        expect(routerUsingAdmin(caddy([]))->exposedAdminAddresses())->toBe(['0.0.0.0', '::']);
+    });
+
+    it('returns an empty list when the admin API is published on 127.0.0.1 only', function (): void {
+        Process::fake(['*PortBindings*' => '{"2019/tcp":[{"HostIp":"127.0.0.1","HostPort":"2019"}],"80/tcp":[{"HostIp":"","HostPort":"80"}]}']);
+
+        expect(routerUsingAdmin(caddy([]))->exposedAdminAddresses())->toBe([]);
+    });
+
+    it('reads the bindings of the configured router container', function (): void {
+        Process::fake(['*' => '']);
+
+        routerUsingAdmin(caddy([]), new RouterConfig(name: 'other'))->exposedAdminAddresses();
+
+        Process::assertRan(['docker', 'inspect', '--format', '{{json .HostConfig.PortBindings}}', 'other']);
+    });
+});
+
+describe('adminIsHardened()', function (): void {
+    it('returns true when the container carries the origins of the configured admin URL', function (): void {
+        Process::fake([...hardenedAdminLabel(), '*' => '']);
+
+        expect(routerUsingAdmin(caddy([]))->adminIsHardened())->toBeTrue();
+    });
+
+    it('returns false for a container from before the Origin check', function (): void {
+        Process::fake(['*' => '']);
+
+        expect(routerUsingAdmin(caddy([]))->adminIsHardened())->toBeFalse();
+    });
+
+    it('returns false for a container started for another admin URL', function (): void {
+        Process::fake([...hardenedAdminLabel('localhost:2020,127.0.0.1:2020'), '*' => '']);
+
+        expect(routerUsingAdmin(caddy([]))->adminIsHardened())->toBeFalse();
+    });
+
+    it('reads the label of the configured router container', function (): void {
+        Process::fake(['*' => '']);
+
+        routerUsingAdmin(caddy([]), new RouterConfig(name: 'other'))->adminIsHardened();
+
+        Process::assertRan(['docker', 'inspect', '--format', '{{index .Config.Labels "dev.rift.admin"}}', 'other']);
     });
 });
 

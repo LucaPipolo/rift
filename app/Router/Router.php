@@ -21,6 +21,16 @@ final readonly class Router
 {
     private const string BINDING_LABEL = 'dev.rift.binding';
 
+    private const string ADMIN_LABEL = 'dev.rift.admin';
+
+    private const string CONFIG_VARIABLE = 'RIFT_CADDY_CONFIG';
+
+    private const string CONFIG_FILE = '/etc/caddy/rift.json';
+
+    private const string ADMIN_ADDRESS = '127.0.0.1';
+
+    private const int ADMIN_PORT = 2019;
+
     /**
      * Create a new router instance.
      *
@@ -100,9 +110,13 @@ final readonly class Router
     }
 
     /**
-     * Start the router unless it is already running.
+     * Start the router unless it is already running with its admin API locked down.
      *
-     * @return bool Whether the router was started.
+     * A running router whose admin API is open beyond this machine, or was not
+     * started with rift's Origin check, is replaced, which drops the routes
+     * other checkouts registered with it.
+     *
+     * @return bool Whether a router was started.
      *
      * @throws AddressNotAssignedException
      * @throws PortConflictException
@@ -111,7 +125,18 @@ final readonly class Router
     public function ensureRunning(): bool
     {
         if ($this->isRunning()) {
-            return false;
+            if ($this->isLockedDown()) {
+                return false;
+            }
+
+            // Taken down before anything else is checked, so an open admin API
+            // never outlives a start that fails.
+            if (! $this->docker->removeContainer($this->config->container())) {
+                throw new RouterException(
+                    "Could not remove {$this->config->container()}, which exposes its admin API. "
+                    . "Remove it with `docker rm -f {$this->config->container()}`, then try again."
+                );
+            }
         }
 
         $address = $this->config->binding->address;
@@ -127,7 +152,7 @@ final readonly class Router
 
         $started = match (true) {
             ! $this->docker->containerExists($this->config->container()) => $this->docker->runContainer($this->runArguments()),
-            $this->isStale() => $this->recreate(),
+            $this->isStale() || ! $this->isLockedDown() => $this->recreate(),
             default => $this->docker->startContainer($this->config->container()),
         };
 
@@ -215,6 +240,58 @@ final readonly class Router
     }
 
     /**
+     * Get the addresses beyond this machine the router container publishes its admin API on.
+     *
+     * Caddy's admin API has no authentication, so any of them lets the network
+     * rewrite the router's config and reach its certificate authority.
+     *
+     * @return list<string> The addresses, empty when the admin API stays on this machine.
+     */
+    public function exposedAdminAddresses(): array
+    {
+        return array_values(array_diff(
+            $this->docker->publishedAddresses($this->config->container(), self::ADMIN_PORT),
+            [self::ADMIN_ADDRESS],
+        ));
+    }
+
+    /**
+     * Determine whether the router container starts with rift's hardened admin API for the configured origins.
+     *
+     * Containers from before rift enforced the Origin header carry no label, and
+     * one started for another admin URL would refuse the Origin rift now sends.
+     *
+     * @return bool Whether the container carries the current admin settings.
+     */
+    public function adminIsHardened(): bool
+    {
+        return $this->docker->containerLabel($this->config->container(), self::ADMIN_LABEL) === $this->adminLabel();
+    }
+
+    /**
+     * Determine whether the router container keeps its admin API to this machine and to rift.
+     *
+     * We decided to check the container rather than trust its name, because
+     * another tool can create a container with the same name.
+     *
+     * @return bool Whether rift may keep using the container as it is.
+     */
+    private function isLockedDown(): bool
+    {
+        return $this->exposedAdminAddresses() === [] && $this->adminIsHardened();
+    }
+
+    /**
+     * Get the value a router container is labelled with to record its admin settings.
+     *
+     * @return string The origins the admin API accepts, comma separated.
+     */
+    private function adminLabel(): string
+    {
+        return implode(',', $this->config->adminOrigins());
+    }
+
+    /**
      * Remove the router container and create it again from the config.
      *
      * Certificates and the autosaved config live in volumes, so they survive.
@@ -256,6 +333,11 @@ final readonly class Router
     /**
      * Get the `docker run` arguments that create the router container.
      *
+     * We decided to write the base config from the container's own command on
+     * every start, rather than load it through the admin API or resume Caddy's
+     * autosave, because a restart or reboot would otherwise bring back the
+     * image's default config, or an autosave from before the Origin check.
+     *
      * @return list<string> The arguments.
      */
     private function runArguments(): array
@@ -268,15 +350,24 @@ final readonly class Router
             '--network', $this->config->network(),
             '--restart', 'unless-stopped',
             '--label', self::BINDING_LABEL . '=' . $binding->label(),
+            '--label', self::ADMIN_LABEL . '=' . $this->adminLabel(),
             '-p', $binding->publish($binding->http) . ':80',
             '-p', $binding->publish($binding->https) . ':443',
             '-p', $binding->publish($binding->https) . ':443/udp',
             // The admin API has no authentication, so it never leaves this machine.
-            '-p', '127.0.0.1:2019:2019',
+            '-p', self::ADMIN_ADDRESS . ':' . self::ADMIN_PORT . ':' . self::ADMIN_PORT,
             '-v', $this->config->dataVolume() . ':/data',
             '-v', $this->config->configVolume() . ':/config',
             '-e', 'CADDY_ADMIN=0.0.0.0:2019',
+            '-e', self::CONFIG_VARIABLE . '=' . json_encode($this->admin->baseConfig(), JSON_THROW_ON_ERROR),
+            '--entrypoint', 'sh',
             $this->config->image,
+            '-c', sprintf(
+                'printf %%s "$%s" > %s && exec caddy run --config %s',
+                self::CONFIG_VARIABLE,
+                self::CONFIG_FILE,
+                self::CONFIG_FILE,
+            ),
         ];
     }
 }

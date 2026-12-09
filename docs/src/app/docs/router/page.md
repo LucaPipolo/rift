@@ -49,6 +49,11 @@ rift trust
 The same certificate authority is shared across projects, so this happens once
 per machine.
 
+If the router's certificate authority changes, for example because its data
+volume was removed, trusting the new one also removes the one Rift trusted
+before for that router. Rift never removes a certificate authority that another
+tool trusted.
+
 ---
 
 ## Machine-wide settings
@@ -80,7 +85,13 @@ After changing `bind`, `http` or `https`, run `rift router:restart`. Rift
 recreates the router container with the new ports and keeps its certificates.
 `rift doctor` flags a running router that still uses the old ones.
 
-The admin API always stays on `127.0.0.1:2019`, whatever `bind` is.
+The admin API always stays on `127.0.0.1:2019`, whatever `bind` is, and
+refuses any request whose `Origin` header isn't the admin URL, so a website you
+visit can't reach it. Calls you make by hand need the header:
+
+```bash
+curl -H 'Origin: http://localhost:2019' http://localhost:2019/config/
+```
 
 To share ports 80 and 443 with another local server, see
 [Running alongside Valet, Herd or Lerd](/docs/valet-herd-lerd).

@@ -43,6 +43,25 @@ describe('when the checkout is running behind the shared router', function (): v
     });
 });
 
+describe('when the shared router is from before the Origin check', function (): void {
+    beforeEach(function (): void {
+        host(lifecycleProject());
+        caddyBeforeOriginCheck(['/id/myapp' => ['@id' => 'myapp']]);
+    });
+
+    it('still removes the checkout route', function (): void {
+        artisan('down')->run();
+
+        Http::assertSent(fn (Request $request): bool => $request->method() === 'DELETE'
+            && $request->url() === 'http://localhost:2019/id/myapp'
+            && ! $request->hasHeader('Origin'));
+    });
+
+    it('exits with success', function (): void {
+        artisan('down')->assertExitCode(0);
+    });
+});
+
 describe('when Docker is not running', function (): void {
     beforeEach(function (): void {
         host(lifecycleProject(), ['*docker*info*' => Process::result(exitCode: 1)]);

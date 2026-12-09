@@ -87,9 +87,10 @@ function answerPrompts(): void
  * Fake every process a command runs, as a healthy machine would answer.
  *
  * The defaults describe the main checkout of `myapp` at $root with Docker up,
- * the router running and the app container on the router network. Pass
- * overrides, matched first, to change any answer. Patterns match the quoted
- * command line, so `*network*inspect*` matches `'docker' 'network' 'inspect' …`.
+ * the router running with rift's hardened admin API and the app container on
+ * the router network. Pass overrides, matched first, to change any answer.
+ * Patterns match the quoted command line, so `*network*inspect*` matches
+ * `'docker' 'network' 'inspect' …`.
  *
  * @param  string  $root  The checkout root git reports.
  * @param  array<string, string|ProcessResult>  $overrides  Results keyed by command pattern.
@@ -105,6 +106,7 @@ function host(string $root, array $overrides = []): void
         '*docker*network*inspect*' => "myapp-app-1\n",
         '*docker*network*ls*' => "rift-router\n",
         '*docker*ps*' => "rift-router\n",
+        ...hardenedAdminLabel(),
         '*' => '',
     ];
 

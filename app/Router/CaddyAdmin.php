@@ -5,10 +5,14 @@ declare(strict_types=1);
 namespace App\Router;
 
 use App\Config\RouterConfig;
+use Closure;
+use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Sleep;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
 use stdClass;
 
 /**
@@ -67,20 +71,25 @@ final readonly class CaddyAdmin
     }
 
     /**
-     * Load the base server unless one is already loaded.
+     * Get the config the router starts from: a hardened admin API and an empty main server.
      *
-     * POST /load replaces the whole config, so it is never sent to a router that
-     * already serves other projects.
+     * We decided to make the admin API demand a known Origin because it listens on
+     * every interface inside the container, where Caddy skips its Host check, so a
+     * website rebinding its hostname to 127.0.0.1 could otherwise read the config.
      *
-     * @return bool Whether the server was loaded.
+     * @see https://caddyserver.com/docs/caddyfile/options#admin
+     *
+     * @return array<string, mixed> The config, ready to encode as JSON.
      */
-    public function ensureServer(): bool
+    public function baseConfig(): array
     {
-        if ($this->get(self::SERVER) !== null) {
-            return false;
-        }
-
-        $this->request()->post('/load', [
+        return [
+            'admin' => [
+                // Docker forwards to the container's own interface, not its loopback.
+                'listen' => '0.0.0.0:2019',
+                'enforce_origin' => true,
+                'origins' => $this->router->adminOrigins(),
+            ],
             'apps' => [
                 'http' => [
                     'servers' => [
@@ -97,7 +106,25 @@ final readonly class CaddyAdmin
                     'certificates' => ['automate' => []],
                 ],
             ],
-        ])->throw();
+        ];
+    }
+
+    /**
+     * Load the base config unless a server is already loaded.
+     *
+     * POST /load replaces the whole config, so it is never sent to a router that
+     * already serves other projects, and it carries the admin block so a reload
+     * never drops the Origin check.
+     *
+     * @return bool Whether the config was loaded.
+     */
+    public function ensureServer(): bool
+    {
+        if ($this->get(self::SERVER) !== null) {
+            return false;
+        }
+
+        $this->request()->post('/load', $this->baseConfig())->throw();
 
         return true;
     }
@@ -291,6 +318,26 @@ final readonly class CaddyAdmin
     }
 
     /**
+     * Wrap a handler so a request the router refuses is sent once more without its Origin.
+     *
+     * A router created before rift enforced Origin refuses any Origin but its own
+     * address, and stays until rift next starts it, so `down`, `status` and
+     * `doctor` must still reach it until then.
+     *
+     * @param  callable(RequestInterface, array<mixed>): PromiseInterface  $handler  The next handler.
+     *
+     * @return Closure(RequestInterface, array<mixed>): PromiseInterface The wrapped handler.
+     */
+    private static function retryWithoutOrigin(callable $handler): Closure
+    {
+        return static fn (RequestInterface $request, array $options): PromiseInterface => $handler($request, $options)->then(
+            static fn (ResponseInterface $response): ResponseInterface|PromiseInterface => $response->getStatusCode() === 403
+                ? $handler($request->withoutHeader('Origin'), $options)
+                : $response,
+        );
+    }
+
+    /**
      * Append any missing subjects to the TLS policy and automation list.
      *
      * @param  list<string>  $subjects  The hostnames to certify.
@@ -379,7 +426,7 @@ final readonly class CaddyAdmin
     }
 
     /**
-     * Create a JSON request to the admin API.
+     * Create a JSON request to the admin API, carrying the Origin the router accepts.
      *
      * @return PendingRequest The pending request.
      */
@@ -389,6 +436,8 @@ final readonly class CaddyAdmin
             ->timeout(10)
             ->connectTimeout(3)
             ->asJson()
-            ->acceptJson();
+            ->acceptJson()
+            ->withHeaders(['Origin' => $this->router->adminOrigin()])
+            ->withMiddleware(self::retryWithoutOrigin(...));
     }
 }

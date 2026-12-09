@@ -33,6 +33,48 @@ describe('reachable()', function (): void {
 
         expect((new CaddyAdmin(new RouterConfig()))->reachable())->toBeFalse();
     });
+
+    it('sends the Origin the router accepts', function (): void {
+        caddy([])->reachable();
+
+        Http::assertSent(fn (Request $request): bool => $request->header('Origin') === ['http://localhost:2019']);
+    });
+
+    it('sends the Origin of the configured admin URL', function (): void {
+        caddy([]);
+
+        (new CaddyAdmin(new RouterConfig(admin: 'http://router.internal:2020')))->reachable();
+
+        Http::assertSent(fn (Request $request): bool => $request->header('Origin') === ['http://router.internal:2020']);
+    });
+
+    // A router from before the Origin check refuses any Origin but its own address.
+    it('returns true when a router refuses the Origin but answers without it', function (): void {
+        expect(caddyBeforeOriginCheck([])->reachable())->toBeTrue();
+    });
+
+    it('sends a refused request once more without its Origin', function (): void {
+        caddyBeforeOriginCheck([])->reachable();
+
+        expect(array_map(fn (array $sent): bool => $sent[0]->hasHeader('Origin'), Http::recorded()->all()))->toBe([true, false]);
+    });
+
+    it('returns false when the router refuses the request without its Origin too', function (): void {
+        Http::fake(['*' => Http::response('', 403)]);
+
+        expect((new CaddyAdmin(new RouterConfig()))->reachable())->toBeFalse();
+    });
+
+    it('sends a request the router answers only once', function (int $status): void {
+        Http::fake(['*' => Http::response('null', $status)]);
+
+        (new CaddyAdmin(new RouterConfig()))->reachable();
+
+        Http::assertSentCount(1);
+    })->with([
+        'an answer' => [200],
+        'another error' => [500],
+    ]);
 });
 
 describe('waitUntilReachable()', function (): void {
@@ -77,6 +119,29 @@ describe('waitUntilReachable()', function (): void {
     });
 });
 
+describe('baseConfig()', function (): void {
+    it('demands a known Origin on an admin API listening on every container interface', function (): void {
+        expect(caddy([])->baseConfig()['admin'])->toBe([
+            'listen' => '0.0.0.0:2019',
+            'enforce_origin' => true,
+            'origins' => ['localhost:2019', '127.0.0.1:2019'],
+        ]);
+    });
+
+    it('accepts the origin of the configured admin URL', function (): void {
+        $config = (new CaddyAdmin(new RouterConfig(admin: 'http://router.internal:2020')))->baseConfig();
+
+        expect(data_get($config, 'admin.origins'))->toBe(['localhost:2020', '127.0.0.1:2020', 'router.internal:2020']);
+    });
+
+    it('holds a server listening on ports 80 and 443 with an empty route list', function (): void {
+        expect(data_get(caddy([])->baseConfig(), 'apps.http.servers.main'))->toMatchArray([
+            'listen' => [':80', ':443'],
+            'routes' => [],
+        ]);
+    });
+});
+
 describe('ensureServer()', function (): void {
     it('returns true when it loads the base server into an empty router', function (): void {
         expect(caddy([])->ensureServer())->toBeTrue();
@@ -86,6 +151,15 @@ describe('ensureServer()', function (): void {
         caddy([])->ensureServer();
 
         expect(caddyWrites()[0]['path'])->toBe('/load');
+    });
+
+    // POST /load replaces the admin block too, so leaving it out would drop the Origin check.
+    it('loads the base config with its hardened admin API', function (): void {
+        $admin = caddy([]);
+
+        $admin->ensureServer();
+
+        expect(caddyWrites()[0]['body'])->toBe(json_decode(json_encode($admin->baseConfig(), JSON_THROW_ON_ERROR), true));
     });
 
     it('loads a server listening on ports 80 and 443 with an empty route list', function (): void {

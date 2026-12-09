@@ -13,6 +13,9 @@ use App\Env\SystemPortProbe;
 use App\Router\CaddyAdmin;
 use App\Router\CertificateAuthority;
 use App\Router\Router;
+use GuzzleHttp\Promise\PromiseInterface;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
 
 /**
  * Write a Compose file to a scratch directory.
@@ -73,6 +76,76 @@ function routerUsingAdmin(CaddyAdmin $admin, RouterConfig $config = new RouterCo
         new SystemPortProbe(),
         $network ?? fakeNetwork(assigned: ['127.0.0.2']),
     );
+}
+
+/**
+ * Get the port bindings `docker inspect` prints for a router publishing its admin API on every address.
+ *
+ * This is what `docker run -p 2019:2019` leaves, as when another tool creates
+ * a container with the router's name.
+ *
+ * @return string The bindings as JSON.
+ */
+function adminOnEveryAddress(): string
+{
+    return '{"2019/tcp":[{"HostIp":"","HostPort":"2019"}],"80/tcp":[{"HostIp":"","HostPort":"80"}]}' . "\n";
+}
+
+/**
+ * Fake the admin API of a router from before rift enforced the Origin header.
+ *
+ * Like Caddy's default config, it refuses any request carrying an Origin and
+ * otherwise answers as caddy() does.
+ *
+ * @param  array<string, mixed>  $state  Responses keyed by config path.
+ *
+ * @return CaddyAdmin The admin API client.
+ */
+function caddyBeforeOriginCheck(array $state): CaddyAdmin
+{
+    // Registered first, so it answers before caddy()'s fake; null falls through to it.
+    Http::fake(fn (Request $request): ?PromiseInterface => $request->hasHeader('Origin') ? Http::response('', 403) : null);
+
+    return caddy($state);
+}
+
+/**
+ * Get the process answer showing the router was started with rift's hardened admin API, for fakes.
+ *
+ * The pattern matches only `docker inspect` of the label, not the `docker run`
+ * that sets it, so a fake for a failing run still applies.
+ *
+ * @param  string  $origins  The origins the label records, comma separated.
+ *
+ * @return array<string, string> The answer keyed by command pattern.
+ */
+function hardenedAdminLabel(string $origins = 'localhost:2019,127.0.0.1:2019'): array
+{
+    return ['*Labels*dev.rift.admin*' => $origins . "\n"];
+}
+
+/**
+ * Write the record of a root rift trusted for a router, as trusting it would.
+ *
+ * Call after the global config moved to a scratch directory, since records
+ * live beside it.
+ *
+ * @param  string  $fingerprint  The root's SHA-256 fingerprint.
+ * @param  string  $router  The router the root was trusted for.
+ *
+ * @return string The recorded copy's path.
+ */
+function recordTrustedRoot(string $fingerprint, string $router = 'rift-router'): string
+{
+    $directory = dirname(RouterConfig::path()) . '/trusted/' . $router;
+
+    if (! is_dir($directory)) {
+        mkdir($directory, 0o777, true);
+    }
+
+    file_put_contents("{$directory}/{$fingerprint}.crt", "root {$fingerprint}\n");
+
+    return "{$directory}/{$fingerprint}.crt";
 }
 
 /**

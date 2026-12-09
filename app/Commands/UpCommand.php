@@ -235,6 +235,8 @@ final class UpCommand extends RiftCommand
         }
 
         if ($ca->isTrusted()) {
+            $ca->remember();
+
             return Outcome::skipped('already trusted');
         }
 
