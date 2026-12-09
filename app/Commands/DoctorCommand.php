@@ -246,6 +246,15 @@ final class DoctorCommand extends RiftCommand
             'It was started with other ports or another address. Run `rift router:restart`.',
         );
 
+        $exposed = $router->exposedAdminAddresses();
+
+        $this->check(
+            'Router admin API is only reachable from this machine',
+            $exposed === [],
+            'It is published on ' . implode(', ', $exposed) . ', so anyone on your network can rewrite the router\'s'
+            . ' config and reach its certificate authority. Run `rift router:restart` to recreate it on 127.0.0.1.',
+        );
+
         $routes = $router->admin->routeIds();
 
         $this->check(

@@ -32,10 +32,16 @@ trait ManagesRouter
 
         $conflict = null;
         $unassigned = null;
+        $replaced = false;
 
-        $started = $this->step('Starting router', function () use ($router, &$conflict, &$unassigned) {
+        $started = $this->step('Starting router', function () use ($router, &$conflict, &$unassigned, &$replaced) {
+            $running = $router->isRunning();
+
             try {
-                return Outcome::changed($router->ensureRunning(), skipped: 'already running');
+                $started = $router->ensureRunning();
+                $replaced = $started && $running;
+
+                return Outcome::changed($started, done: $replaced ? 'replaced' : '', skipped: 'already running');
             } catch (PortConflictException $e) {
                 $conflict = $e;
 
@@ -60,6 +66,14 @@ trait ManagesRouter
             }
 
             return false;
+        }
+
+        if ($replaced) {
+            $this->notice([
+                "<span class=\"font-bold\">{$router->config->name}</span> was running with its admin API open beyond",
+                'this machine, so rift replaced it. Routes other checkouts registered with it',
+                'were dropped: run rift up in each one you want served again.',
+            ], 'router');
         }
 
         $this->step('Loading router config', fn () => Outcome::changed(

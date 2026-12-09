@@ -263,6 +263,40 @@ final class Docker
     }
 
     /**
+     * Get the host addresses a container publishes one of its TCP ports on, running or not.
+     *
+     * Read from the container's config rather than `docker port`, which only
+     * knows running containers, so a stopped one is caught before it starts.
+     *
+     * @param  string  $container  The container name.
+     * @param  int  $port  The port inside the container.
+     *
+     * @return list<string> The host addresses, `0.0.0.0` for every address, empty when the port is not published.
+     */
+    public function publishedAddresses(string $container, int $port): array
+    {
+        $result = Process::run(['docker', 'inspect', '--format', '{{json .HostConfig.PortBindings}}', $container]);
+
+        $bindings = $result->successful() ? json_decode(trim($result->output()), true) : null;
+        $mappings = is_array($bindings) ? ($bindings["{$port}/tcp"] ?? null) : null;
+
+        if (! is_array($mappings)) {
+            return [];
+        }
+
+        $addresses = [];
+
+        foreach ($mappings as $mapping) {
+            $address = is_array($mapping) ? ($mapping['HostIp'] ?? '') : '';
+
+            // Docker leaves the host address empty for a port published on every address.
+            $addresses[] = is_string($address) && $address !== '' ? $address : '0.0.0.0';
+        }
+
+        return $addresses;
+    }
+
+    /**
      * Get the names of the containers built from an image, running or not.
      *
      * @param  string  $image  The image name.

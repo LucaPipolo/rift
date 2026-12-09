@@ -52,6 +52,52 @@ describe('when the router is already running', function (): void {
     });
 });
 
+describe('when the running router publishes its admin API beyond this machine', function (): void {
+    beforeEach(function (): void {
+        host(project(), ['*PortBindings*' => adminOnEveryAddress()]);
+        routerServing([]);
+    });
+
+    it('replaces the running router with one of its own', function (): void {
+        artisan('router:start')->run();
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'rm', '-f', 'rift-router']);
+        Process::assertRan(fn (PendingProcess $process): bool => array_slice((array) $process->command, 0, 5)
+            === ['docker', 'run', '-d', '--name', 'rift-router']);
+    });
+
+    it('marks the start step as a replacement', function (): void {
+        artisan('router:start')->expectsOutputToContain('replaced');
+    });
+
+    it('says the routes other checkouts registered were dropped', function (): void {
+        artisan('router:start')->expectsOutputToContain('were dropped: run rift up in each one you want served again.');
+    });
+
+    it('exits with success', function (): void {
+        artisan('router:start')->assertExitCode(0);
+    });
+});
+
+describe('when a running router with an exposed admin API cannot be removed', function (): void {
+    beforeEach(function (): void {
+        host(project(), ['*PortBindings*' => adminOnEveryAddress(), "'docker' 'rm'*" => Process::result(exitCode: 1)]);
+        routerServing([]);
+    });
+
+    it('says how to remove it by hand', function (): void {
+        artisan('router:start')->expectsOutputToContain('Remove it with `docker rm -f rift-router`, then try again.');
+    });
+
+    it('does not say the routes were dropped', function (): void {
+        artisan('router:start')->doesntExpectOutputToContain('were dropped');
+    });
+
+    it('exits with failure', function (): void {
+        artisan('router:start')->assertExitCode(1);
+    });
+});
+
 describe('when the router network is missing', function (): void {
     beforeEach(function (): void {
         host(project(), ['*network*ls*' => '']);

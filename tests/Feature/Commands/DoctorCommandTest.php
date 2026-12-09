@@ -36,6 +36,10 @@ describe('when every check passes', function (): void {
         artisan('doctor')->expectsOutputToContain('✓ rift-router is running');
     });
 
+    it('confirms the admin API is only reachable from this machine', function (): void {
+        artisan('doctor')->expectsOutputToContain('✓ Router admin API is only reachable from this machine');
+    });
+
     it('confirms the admin API is answering', function (): void {
         artisan('doctor')->expectsOutputToContain('✓ Router admin API is answering');
     });
@@ -239,6 +243,28 @@ describe('when the running router was started with other ports', function (): vo
 
     it('keeps the router network check passing', function (): void {
         artisan('doctor')->doesntExpectOutputToContain('Add `networks: [default, router]`');
+    });
+
+    it('exits with failure', function (): void {
+        artisan('doctor')->assertExitCode(1);
+    });
+});
+
+describe('when the router publishes its admin API beyond this machine', function (): void {
+    beforeEach(function (): void {
+        doctorPassingMachine(['*PortBindings*' => adminOnEveryAddress()]);
+        routerServing([statusRoute('myapp', ['myapp.test'], 'myapp-app-1:80')]);
+    });
+
+    it('reports the admin API as reachable from elsewhere', function (): void {
+        artisan('doctor')->expectsOutputToContain('✗ Router admin API is only reachable from this machine');
+    });
+
+    it('names the addresses and how to recreate the router', function (): void {
+        artisan('doctor')->expectsOutputToContain(
+            'It is published on 0.0.0.0, so anyone on your network can rewrite the router\'s config and reach its'
+            . ' certificate authority. Run `rift router:restart` to recreate it on 127.0.0.1.',
+        );
     });
 
     it('exits with failure', function (): void {

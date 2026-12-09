@@ -76,6 +76,19 @@ function routerUsingAdmin(CaddyAdmin $admin, RouterConfig $config = new RouterCo
 }
 
 /**
+ * Get the port bindings `docker inspect` prints for a router publishing its admin API on every address.
+ *
+ * This is what `docker run -p 2019:2019` leaves, as when another tool creates
+ * a container with the router's name.
+ *
+ * @return string The bindings as JSON.
+ */
+function adminOnEveryAddress(): string
+{
+    return '{"2019/tcp":[{"HostIp":"","HostPort":"2019"}],"80/tcp":[{"HostIp":"","HostPort":"80"}]}' . "\n";
+}
+
+/**
  * Point the global rift config at a fresh scratch directory.
  *
  * @return string The directory XDG_CONFIG_HOME now names.

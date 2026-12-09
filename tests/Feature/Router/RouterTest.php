@@ -148,6 +148,83 @@ describe('ensureRunning()', function (): void {
         expect(routerUsingAdmin(caddy([]))->ensureRunning())->toBeFalse();
     });
 
+    it('leaves a running router alone when its admin API stays on this machine', function (): void {
+        Process::fake([
+            '*docker*ps*' => "rift-router\n",
+            '*PortBindings*' => '{"2019/tcp":[{"HostIp":"127.0.0.1","HostPort":"2019"}]}',
+            '*' => '',
+        ]);
+
+        routerUsingAdmin(caddy([]))->ensureRunning();
+
+        Process::assertNotRan(fn (PendingProcess $process): bool => in_array($process->command[1] ?? null, ['rm', 'run'], true));
+    });
+
+    it('replaces a running router whose admin API is published beyond this machine', function (): void {
+        Process::fake(['*docker*ps*' => "rift-router\n", '*PortBindings*' => adminOnEveryAddress(), '*' => '']);
+
+        routerUsingAdmin(caddy([]))->ensureRunning();
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'rm', '-f', 'rift-router']);
+        Process::assertRan(fn (PendingProcess $process): bool => ($process->command[1] ?? null) === 'run'
+            && in_array('127.0.0.1:2019:2019', (array) $process->command, true));
+    });
+
+    it('returns true when it replaces a running router', function (): void {
+        Process::fake(['*docker*ps*' => "rift-router\n", '*PortBindings*' => adminOnEveryAddress(), '*' => '']);
+
+        expect(routerUsingAdmin(caddy([]))->ensureRunning())->toBeTrue();
+    });
+
+    // A start that fails later on must not leave the admin API open to the network.
+    it('removes a running router with an exposed admin API before checking the bind address', function (): void {
+        Process::fake(['*docker*ps*' => "rift-router\n", '*PortBindings*' => adminOnEveryAddress(), '*' => '']);
+
+        expect(fn () => routerUsingAdmin(caddy([]), new RouterConfig(binding: new PortBinding('127.0.0.3')))->ensureRunning())
+            ->toThrow(AddressNotAssignedException::class);
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'rm', '-f', 'rift-router']);
+    });
+
+    it('throws a RouterException when a running router with an exposed admin API cannot be removed', function (): void {
+        Process::fake([
+            '*docker*ps*' => "rift-router\n",
+            '*PortBindings*' => adminOnEveryAddress(),
+            '*docker*rm*' => Process::result(exitCode: 1),
+            '*' => '',
+        ]);
+
+        routerUsingAdmin(caddy([]))->ensureRunning();
+    })->throws(
+        RouterException::class,
+        'Could not remove rift-router, which exposes its admin API. Remove it with `docker rm -f rift-router`, then try again.',
+    );
+
+    it('recreates a stopped container whose admin API is published beyond this machine', function (): void {
+        Process::fake([
+            "'docker' 'ps' '-a' '--format' '{{.Names}}'" => "rift-router\n",
+            '*PortBindings*' => adminOnEveryAddress(),
+            '*' => '',
+        ]);
+
+        routerUsingAdmin(caddy([]))->ensureRunning();
+
+        Process::assertRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'rm', '-f', 'rift-router']);
+        Process::assertRan(fn (PendingProcess $process): bool => ($process->command[1] ?? null) === 'run');
+    });
+
+    it('does not start a stopped container whose admin API is published beyond this machine', function (): void {
+        Process::fake([
+            "'docker' 'ps' '-a' '--format' '{{.Names}}'" => "rift-router\n",
+            '*PortBindings*' => adminOnEveryAddress(),
+            '*' => '',
+        ]);
+
+        routerUsingAdmin(caddy([]))->ensureRunning();
+
+        Process::assertNotRan(fn (PendingProcess $process): bool => $process->command === ['docker', 'start', 'rift-router']);
+    });
+
     it('throws a PortConflictException when another container holds the web ports', function (): void {
         Process::fake(['*Ports*' => "nginx\t0.0.0.0:443->443/tcp\n", '*' => '']);
 
@@ -323,6 +400,28 @@ describe('isStale()', function (): void {
         Process::fake(['*' => '']);
 
         expect(routerUsingAdmin(caddy([]))->isStale())->toBeFalse();
+    });
+});
+
+describe('exposedAdminAddresses()', function (): void {
+    it('returns every address other than 127.0.0.1 the admin API is published on', function (): void {
+        Process::fake(['*PortBindings*' => '{"2019/tcp":[{"HostIp":"127.0.0.1","HostPort":"2019"},{"HostIp":"","HostPort":"2019"},{"HostIp":"::","HostPort":"2019"}]}']);
+
+        expect(routerUsingAdmin(caddy([]))->exposedAdminAddresses())->toBe(['0.0.0.0', '::']);
+    });
+
+    it('returns an empty list when the admin API is published on 127.0.0.1 only', function (): void {
+        Process::fake(['*PortBindings*' => '{"2019/tcp":[{"HostIp":"127.0.0.1","HostPort":"2019"}],"80/tcp":[{"HostIp":"","HostPort":"80"}]}']);
+
+        expect(routerUsingAdmin(caddy([]))->exposedAdminAddresses())->toBe([]);
+    });
+
+    it('reads the bindings of the configured router container', function (): void {
+        Process::fake(['*' => '']);
+
+        routerUsingAdmin(caddy([]), new RouterConfig(name: 'other'))->exposedAdminAddresses();
+
+        Process::assertRan(['docker', 'inspect', '--format', '{{json .HostConfig.PortBindings}}', 'other']);
     });
 });
 
