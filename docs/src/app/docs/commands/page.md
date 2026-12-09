@@ -92,12 +92,12 @@ See [The dashboard](/docs/dashboard).
 Diagnose this machine's Rift setup, and the current project's when run inside
 one. Each failed check shows how to fix it.
 
-| Area    | What it checks                                                                                                                                       |
-| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Docker  | Docker is running.                                                                                                                                   |
-| Project | `rift.yaml` is valid, `.env` carries every variable Docker Compose interpolates, and the app container is on the router network.                     |
-| Network | The project's domain resolves to the router, and the `bind` address, when set, is assigned to this machine.                                          |
-| Router  | The router is running on its configured ports, its admin API answers, its certificate authority is trusted, and no other router runs the same image. |
+| Area    | What it checks                                                                                                                                                                            |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Docker  | Docker is running.                                                                                                                                                                        |
+| Project | `rift.yaml` is valid, `.env` carries every variable Docker Compose interpolates, and the app container is on the router network.                                                          |
+| Network | The project's domain resolves to the router, and the `bind` address, when set, is assigned to this machine.                                                                               |
+| Router  | The router is running on its configured ports, its admin API is published on `127.0.0.1` only and answers, its certificate authority is trusted, and no other router runs the same image. |
 
 ### rift trust
 

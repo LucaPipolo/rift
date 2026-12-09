@@ -68,7 +68,8 @@ The router's certificate authority is not in your system trust store yet. Run
 
 ### A route disappeared after restarting the router
 
-Routes are registered by `rift up`. After `rift router:restart`, run `rift up`
+Routes are registered by `rift up`. After `rift router:restart`, or after Rift
+replaced a router whose admin API was open beyond your machine, run `rift up`
 again in each copy you want served.
 
 ---
